@@ -1,10 +1,12 @@
 # ADR 0017: Keep a checked model of the lease, fence, and seals
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-29
 - Supersedes: none
 - Source: [Issue #415](https://github.com/Sannrox/mizuchi/issues/415)
-- Related: [ADR 0016](0016-fenced-coordinator-lease.md)
+- Related: [ADR 0016](0016-fenced-coordinator-lease.md),
+  [Issue #420](https://github.com/Sannrox/mizuchi/issues/420),
+  [Issue #421](https://github.com/Sannrox/mizuchi/issues/421)
 
 ## Context
 
@@ -14,18 +16,30 @@ interleavings. Issue #415 asks whether a bounded model reaches two holders
 of an unexpired lease, a token reissued after an acknowledged grant, or a
 publish or adopted stage from a generation below the current one.
 
-It reaches two of them in the shipped protocol: an old generation's publish,
-and, for a lease TTL above 60 s with a damaged lease file, two holders. It
-found no reissued token and no late adoption within the bounds below.
+It reaches two of them in the protocol at `8de1234`: an old generation's
+publish, and, for a lease TTL above 60 s with a damaged lease file, two
+holders. It found no reissued token and no late adoption within the bounds
+below.
 
 ## Decision
 
-Keep the model beside this record and change it together with the protocol:
-[`LeaseFenceSeal.tla`](0017-model/LeaseFenceSeal.tla) and its runner
-[`check.sh`](0017-model/check.sh). Existing tests stay as the runtime check.
-Accepting this record also means choosing an option for each violation below.
-Until then the ADR 0016 guarantee stands as written, and the code does not
-meet it.
+1. Keep the model beside this record and change it together with the
+   protocol: [`LeaseFenceSeal.tla`](0017-model/LeaseFenceSeal.tla) and its
+   runner [`check.sh`](0017-model/check.sh). Existing tests stay as the
+   runtime check.
+2. Narrow the publish promise (violation 1). A write is never older than an
+   assignment the same worker has already admitted. A write that lands after
+   a takeover is confined to its own generation's files and session; that
+   isolation needs a test. The limits ADR 0016 already states remain: a
+   worker without the lease directory forgets what it admitted when it
+   restarts, and an old worker has no fence.
+3. Cap the lease TTL at the grace of a damaged lease file, 60 s
+   (violation 2). `DirLeaseStore` refuses a longer TTL.
+
+This record changes neither the code nor ADR 0016; both still need the
+fixes. #420 corrects the wording in ADR 0016 and the `Fence` comments and
+adds the isolation test. #421 adds the cap. Until #420 lands, ADR 0016
+promises more than the code does.
 
 ## What the model assumes
 
@@ -109,17 +123,12 @@ Practical impact:
   coordinator rechecks its lease before it exposes a worker's answer. The
   late write costs space, not a wrong result.
 
-Options:
+Decided: narrow the promise (#420). No code path changes, but the isolation
+now carries the guarantee, so it needs a test of its own.
 
-- **Narrow the promise (recommended).** ADR 0016 and the `Fence` comments
-  would say that a write is never older than an assignment that worker has
-  admitted, and that a later one is confined to its own generation's files
-  and session. No code path changes. That isolation then carries the
-  guarantee, so it needs a test of its own.
-- **Close the window in code.** The takeover and the write need one shared
-  lock or one atomic step in the directory. A lock lets a paused worker
-  block a takeover, which gives up the availability the lease exists for.
-  Checking again after the write only detects the violation.
+Rejected: closing the window in code. The takeover and the write would need
+a shared lock, and a paused worker could then block a takeover. Checking
+again after the write only detects the violation.
 
 ## Violation 2: two holders after a damaged lease file
 
@@ -145,16 +154,13 @@ Practical impact:
 - Read from code only: A's next renewal fails, so A is fenced before its
   next assignment. Until then both report leadership.
 
-Options:
+Decided: cap the TTL at the grace (#421). `DirLeaseStore` enforces it, so
+embedders are covered as well as the binary. A deployment that sets more
+than 60 s will fail at startup and must lower it.
 
-- **Cap the TTL at the grace (recommended).** `DirLeaseStore` refuses a
-  longer TTL, so embedders are covered as well as the binary. A deployment
-  that sets more than 60 s fails at startup and must lower it.
-- **Extend the grace to the TTL.** This keeps long TTLs, but a damaged file
-  cannot say which TTL its writer used, so it is right only when every
-  coordinator has the same setting, which a rolling change breaks.
-- **Document the limit only.** ADR 0016 would state it, and nothing would
-  enforce it.
+Rejected: extending the grace to the TTL, because a damaged file cannot say
+which TTL its writer used; and documenting the limit only, because nothing
+would enforce it.
 
 ## The model can fail
 
@@ -200,10 +206,11 @@ that.
 - Recommended, not wired here: a dispatch-only CI job that runs `check.sh`,
   or one filtered to those files, never a required check on every pull
   request.
-- Follow-up tests worth having: a takeover inside the publish closure that
-  pins whichever option is chosen for violation 1, and a TTL above the grace.
-- `publish-current`, `publish-seal`, and `long-ttl-torn` expect a
-  violation. If a fix closes one, its case changes to expect that it holds.
+- #420 also pins the accepted window with a test that takes over inside the
+  publish closure. #421 tests a TTL above the grace.
+- `publish-current` and `publish-seal` keep expecting a violation, because
+  the window stays open. So does `long-ttl-torn`: it shows why the cap
+  exists, and #421 makes its setting unreachable in the code.
 
 ## Rejected alternatives
 
