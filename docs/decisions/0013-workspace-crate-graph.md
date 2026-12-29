@@ -47,6 +47,8 @@ are published in dependency order.
 - Releases publish `mizuchi-core`, then plan, io, postgres, exec, then
   `mizuchi`. Flight publishes with the `flight` feature set.
 - New code lands in the crate of its layer (AGENTS.md).
+- [`crate-graph.toml`](../../crate-graph.toml) holds the layer order and the
+  core dependency allowlist; CI checks the workspace against it.
 
 ## Rejected alternatives
 

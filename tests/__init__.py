@@ -1,1 +1,1 @@
-"""Tests for scripts/release/ and the release workflows (stdlib unittest)."""
+"""Tests for scripts/ and the release workflows (stdlib unittest)."""

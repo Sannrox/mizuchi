@@ -54,6 +54,7 @@ cargo check --locked -p mizuchi -p mizuchi-flight --all-targets --features mizuc
 bash scripts/validate-workflow-skills.sh
 python3 scripts/adr-index.py --check
 bash scripts/check-workflows.sh
+python3 scripts/check-crate-graph.py
 python3 -m unittest discover -s tests -t .
 ```
 
@@ -70,8 +71,13 @@ python3 -m unittest discover -s tests -t .
   edit the index by hand.
 - `scripts/check-workflows.sh` lints `.github/workflows/` with pinned
   actionlint and zizmor (CI `Lint workflows`).
-- `python3 -m unittest discover -s tests -t .` runs the release tests in
-  `tests/release/` (CI `Release tests`). Install
+- `python3 scripts/check-crate-graph.py` fails when a workspace crate gains a
+  dependency that `crate-graph.toml` does not allow (CI `Build & Test`).
+  Changing the graph is a reviewed edit to that file. Dev-dependencies and the
+  separate `python/` and `fuzz/` workspaces are not covered.
+- `python3 -m unittest discover -s tests -t .` runs the script tests in
+  `tests/`, mostly the release tests in `tests/release/` (CI `Release tests`).
+  Python 3.11 or newer. Install
   `tests/requirements.txt` with `--require-hashes` and
   `cyclonedx-python-lib[json-validation]` first; `RELEASING.md` lists the
   commands.

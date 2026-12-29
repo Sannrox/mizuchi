@@ -1,0 +1,15 @@
+# The workspace crate graph (ADR 0013), enforced by scripts/check-crate-graph.py.
+
+# Lowest first. A crate may depend only on crates in a lower layer, so crates
+# in the same layer never depend on each other. Every workspace crate is listed.
+layers = [
+    ["mizuchi-core"],
+    ["mizuchi-plan", "mizuchi-io", "mizuchi-postgres"],
+    ["mizuchi-exec"],
+    ["mizuchi-flight"],
+    ["mizuchi"],
+]
+
+# The only crates.io packages the lowest layer may depend on: every edit there
+# rebuilds the whole workspace.
+core-dependencies = ["arrow"]
