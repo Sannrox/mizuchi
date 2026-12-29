@@ -541,8 +541,11 @@ impl Drop for KeepAlive {
 /// Worker side of the fence: the highest token seen so far, and optionally
 /// the lease directory as the authority on the current token.
 ///
-/// Admission and publication share one lock, so a successor's assignment
-/// cannot raise the fence between an old assignment's check and its write.
+/// Admission and publication share one lock, so a write is never older than
+/// an assignment this worker has already admitted. The lock does not exclude
+/// a takeover in the lease store: a write whose check passed just before one
+/// still lands. Callers keep each generation's writes apart, so a successor
+/// never reads it (ADR 0016).
 #[derive(Debug, Default)]
 pub struct Fence {
     highest: Mutex<u64>,
@@ -603,8 +606,10 @@ impl Fence {
         Ok(())
     }
 
-    /// Runs `publish` only while `token` is still current, holding the fence
-    /// so it cannot advance until the write is done.
+    /// Runs `publish` if `token` is current when checked, and admits no other
+    /// assignment on this worker until the write is done. A takeover may still
+    /// happen meanwhile, so `publish` writes only where its own generation
+    /// reads.
     pub fn publish<T>(&self, token: Option<u64>, publish: impl FnOnce() -> T) -> Result<T> {
         let highest = self.highest.lock().unwrap_or_else(|e| e.into_inner());
         self.check(token, *highest)?;
@@ -915,6 +920,29 @@ mod tests {
         assert!(matches!(fence.admit(Some(u64::MAX)), Err(Error::Fenced(_))));
         fence.admit(Some(2)).unwrap();
         assert_eq!(fence.highest(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_takeover_during_a_publish_lets_that_write_land_and_refuses_the_next() {
+        let dir = std::env::temp_dir().join(format!(
+            "mizuchi-lease-publish-{}-{}",
+            std::process::id(),
+            unique()
+        ));
+        let store = DirLeaseStore::new(&dir).unwrap();
+        let fence = Fence::with_authority(DirLeaseStore::new(&dir).unwrap());
+        let a = store.acquire("a", TTL, 10_000).unwrap().unwrap();
+        fence.admit(Some(a.token)).unwrap();
+        // The accepted window (ADR 0017): the fence does not block a takeover.
+        let b = fence
+            .publish(Some(a.token), || store.acquire("b", TTL, 11_000))
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(b.token > a.token);
+        let next = fence.publish(Some(a.token), || ());
+        assert!(matches!(next, Err(Error::Fenced(_))), "{next:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

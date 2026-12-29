@@ -12,8 +12,9 @@
 //! A coordinator with [`RemoteCluster::with_leadership`] sends its lease's
 //! fencing token on every assignment ([`FENCING_HEADER`]). A worker refuses
 //! a token lower than the highest it has seen, and re-checks it before a
-//! result or shuffle write is published, so a superseded coordinator's work
-//! never lands after a standby takes over.
+//! result or shuffle write is published. A write that passed that check just
+//! before a takeover can still land after it; each generation has its own
+//! session and shuffle names, so the successor never reads it.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -90,8 +91,8 @@ impl WorkerState {
     }
 
     /// Drops the sessions, shuffle partitions and this worker's spill files
-    /// of generations older than `token`. A superseded generation's late
-    /// writes are already refused by the fence, so nothing re-creates them.
+    /// of generations older than `token`. This worker admitted `token` first,
+    /// so its fence refuses their later writes and nothing re-creates them.
     fn retire_before(&self, token: Option<u64>) {
         let Some(token) = token else {
             return;
@@ -491,8 +492,8 @@ fn register_table(
     let (schema, batches) = decode_table(rest)
         .map_err(|e| Status::invalid_argument(e.to_string()))?
         .ok_or_else(|| Status::invalid_argument("table payload without a schema"))?;
-    // The table lands in this generation's own session, and only while the
-    // generation is current; a late one is invisible to its successor.
+    // The table lands in this generation's own session, so one that lands
+    // after a takeover is invisible to the successor.
     state
         .with_session(token, |session| {
             state.fence.publish(token, || {
@@ -536,8 +537,9 @@ fn put_shuffle(
     let (key, rest) = split_name(body)?;
     let batches = decode_batches(rest).map_err(|e| Status::internal(e.to_string()))?;
     let key = generation_key(&key, token);
-    // Under the fence, so a successor cannot take over between the check and
-    // the write and then have its own shuffle data replaced on this worker.
+    // Under the fence, so this worker admits no successor between the check
+    // and the write. A takeover it has not seen yet is not excluded; the
+    // generation in the key keeps such a late write from the successor.
     state
         .fence
         .publish(token, || {
@@ -1225,6 +1227,7 @@ mod tests {
     /// sender stops it; the state lets a test hold its locks.
     fn narrow_worker(
         threads: usize,
+        spill_dir: Option<PathBuf>,
     ) -> (
         SocketAddr,
         Arc<WorkerState>,
@@ -1235,7 +1238,7 @@ mod tests {
             .unwrap()
             .local_addr()
             .unwrap();
-        let worker = FlightWorker::new(None, None).unwrap();
+        let worker = FlightWorker::new(spill_dir, None).unwrap();
         let state = Arc::clone(&worker.state);
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let handle = std::thread::spawn(move || {
@@ -1308,7 +1311,7 @@ mod tests {
     #[test]
     fn more_peer_fetches_than_runtime_threads_all_complete() {
         const THREADS: usize = 2;
-        let (addr, _state, stop, handle) = narrow_worker(THREADS);
+        let (addr, _state, stop, handle) = narrow_worker(THREADS, None);
         let (_, batches) = numbers(3);
         let put = prefix_name("p", &encode_batches(&batches).unwrap()).unwrap();
         action(&addr.to_string(), "put_shuffle", &put, None).unwrap();
@@ -1334,7 +1337,7 @@ mod tests {
     #[test]
     fn a_heartbeat_is_answered_while_queries_wait_on_the_session() {
         const THREADS: usize = 2;
-        let (addr, state, stop, handle) = narrow_worker(THREADS);
+        let (addr, state, stop, handle) = narrow_worker(THREADS, None);
         let (schema, batches) = numbers(3);
         let table = prefix_name("t", &encode_table(&schema, &batches).unwrap()).unwrap();
         action(&addr.to_string(), "register", &table, None).unwrap();
@@ -1386,6 +1389,41 @@ mod tests {
             .local_addr()
             .unwrap()
             .to_string()
+    }
+
+    #[test]
+    fn a_successor_reads_no_late_write_of_an_older_generation() {
+        const OLD: Option<u64> = Some(1);
+        const NEW: Option<u64> = Some(2);
+        let dir = spill_dir("late");
+        let (current, _) = spawn_worker(true, Some(dir.clone()), None).unwrap();
+        // Has not seen the successor yet, so the old generation's writes land.
+        let (late, state, stop, handle) = narrow_worker(2, Some(dir.clone()));
+        let put = |addr: SocketAddr, key: &str, n: i64, token| {
+            let body = prefix_name(key, &encode_batches(&numbers(n).1).unwrap()).unwrap();
+            action(&addr.to_string(), "put_shuffle", &body, token).unwrap();
+        };
+        put(current, "both", 3, NEW);
+        put(late, "both", 5, OLD);
+        put(late, "old-only", 5, OLD);
+        let (schema, batches) = numbers(5);
+        let table = prefix_name("t", &encode_table(&schema, &batches).unwrap()).unwrap();
+        action(&late.to_string(), "register", &table, OLD).unwrap();
+
+        let both = fetch_shuffle(&late.to_string(), "both", NEW).map(|b| rows(&b));
+        let old_only = fetch_shuffle(&late.to_string(), "old-only", NEW).map(|b| rows(&b));
+        // Called below `do_action`, which would drop the old session first and
+        // hide a table the two generations share.
+        let table = execute_sql(&state, b"SELECT a FROM t", NEW);
+        let _ = stop.send(());
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(both.unwrap(), 3, "the successor reads its own partition");
+        let err = Error::from(old_only.unwrap_err()).to_string();
+        assert!(err.contains("old-only.g2"), "{err}");
+        let err = table.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
     }
 
     #[cfg(unix)]

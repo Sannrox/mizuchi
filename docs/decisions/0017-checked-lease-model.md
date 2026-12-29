@@ -29,16 +29,15 @@ below.
    runtime check.
 2. Narrow the publish promise (violation 1). A write is never older than an
    assignment the same worker has already admitted. A write that lands after
-   a takeover is confined to its own generation's files and session; that
-   isolation needs a test. The limits ADR 0016 already states remain: a
+   a takeover is confined to its own generation's files and session, which
+   a test shows. The limits ADR 0016 already states remain: a
    worker without the lease directory forgets what it admitted when it
    restarts, and an old worker has no fence.
 3. Cap the lease TTL at the grace of a damaged lease file, 60 s
    (violation 2). `DirLeaseStore` refuses a longer TTL.
 
-#421 added the cap. #420 corrects the wording in ADR 0016 and the `Fence`
-comments and adds the isolation test. Until #420 lands, ADR 0016 promises
-more than the code does.
+#421 added the cap. #420 corrected the wording in ADR 0016 and the `Fence`
+comments and added the tests.
 
 ## What the model assumes
 
@@ -105,25 +104,25 @@ Bounds: 2 coordinators, 4 versions, 4 clock steps, TTL 2.
 5. The worker writes under token 1.
 
 The lock is local to the worker. It keeps out a newer assignment to that
-worker, not a takeover in the directory. This contradicts ADR 0016 ("work
-admitted under a superseded token does not land"). A throwaway test
-against the real `Fence` and `DirLeaseStore` confirmed it: a takeover inside
-the publish closure succeeded, `publish` returned `Ok`, and the directory's
-token was 2 while the write ran under 1. The next publish under 1 was
+worker, not a takeover in the directory. This contradicted ADR 0016 before
+#420 ("work admitted under a superseded token does not land"). A test
+against the real `Fence` and `DirLeaseStore` pins it: a takeover inside
+the publish closure succeeds, `publish` returns `Ok`, and the directory's
+token is 2 while the write runs under 1. The next publish under 1 is
 refused.
 
 Practical impact:
 
 - Modeled: the late write cannot follow a newer assignment on the same
   worker, and a superseded coordinator's late stage commit is not adopted.
-- Read from code only: shuffle files are named by generation
+- Tested, not modeled: shuffle files are named by generation
   (`generation_key`), and tables land in a per-generation session
-  (`with_session`), so the successor does not read the late write. A
-  coordinator rechecks its lease before it exposes a worker's answer. The
-  late write costs space, not a wrong result.
+  (`with_session`), so the successor does not read the late write.
+- Read from code only: a coordinator rechecks its lease before it exposes a
+  worker's answer. The late write costs space, not a wrong result.
 
-Decided: narrow the promise (#420). No code path changes, but the isolation
-now carries the guarantee, so it needs a test of its own.
+Decided: narrow the promise (#420). No code path changed, but the isolation
+now carries the guarantee, so it has a test of its own.
 
 Rejected: closing the window in code. The takeover and the write would need
 a shared lock, and a paused worker could then block a takeover. Checking
@@ -205,7 +204,7 @@ that.
 - Recommended, not wired here: a dispatch-only CI job that runs `check.sh`,
   or one filtered to those files, never a required check on every pull
   request.
-- #420 also pins the accepted window with a test that takes over inside the
+- #420 pins the accepted window with a test that takes over inside the
   publish closure. #421 tests a TTL above the grace.
 - `publish-current` and `publish-seal` keep expecting a violation, because
   the window stays open. So does `long-ttl-torn`: it shows why the cap
