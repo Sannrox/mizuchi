@@ -71,7 +71,7 @@ long pause.
   share a lease.
 - The `coordinator` binary takes `--lease-dir` / `MIZUCHI_LEASE_DIR`,
   `--holder` / `MIZUCHI_HOLDER` (the label) and `MIZUCHI_LEASE_TTL_MS`
-  (default 10 s).
+  (default 10 s, at least 30 ms, at most 60 s; ADR 0017).
   Without a lease directory it runs unfenced, as before.
 
 ## Consequences
