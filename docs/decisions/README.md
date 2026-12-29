@@ -25,6 +25,7 @@ changing a record.
 | [0014](0014-serve-console-at-ui.md) | Query API may serve a caller-provided console at `/ui/` | Accepted |
 | [0015](0015-morsel-pipeline-scheduler.md) | In-process morsel-driven pipeline scheduler | Accepted |
 | [0016](0016-fenced-coordinator-lease.md) | Coordinator leadership is a fenced lease | Accepted |
+| [0017](0017-checked-lease-model.md) | Keep a checked model of the lease, fence, and seals | Accepted |
 <!-- adr-index:end -->
 
 Template: short context, decision, consequences, rejected alternatives.
