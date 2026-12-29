@@ -37,16 +37,19 @@ long pause.
 - Every assignment carries the token in the `x-mizuchi-fencing-token`
   request metadata. A worker refuses a token lower than the highest it has
   seen, and re-checks it before returning a result or shuffle data and
-  before a registration or shuffle write, holding the fence lock across the write, so work admitted
-  under a superseded token does not land. Once a worker has seen any token,
-  it refuses unfenced assignments too. A worker that mounts the lease
-  directory (`--lease-dir`) admits only the directory's current token, so
-  neither a superseded nor a not-yet-existing generation passes.
+  before a registration or shuffle write, holding the fence lock across the
+  write, so a write is never older than an assignment the same worker has
+  already admitted. The lock is local to the worker and does not exclude a
+  takeover: a write that passed the check just before one can still land
+  after it (ADR 0017). Once a worker has seen any token, it refuses unfenced
+  assignments too. A worker that mounts the lease directory (`--lease-dir`)
+  admits only the directory's current token, so neither a superseded nor a
+  not-yet-existing generation passes.
 - Each generation has its own shuffle files in the shared spill directory
-  and its own worker session, so a superseded generation can never
-  overwrite the current one's shuffle data, and a table it registers late
-  is invisible to its successor. Heartbeats are not assignments and carry
-  no fence.
+  and its own worker session, which confine a late write: a superseded
+  generation can never overwrite the current one's shuffle data, and its
+  successor reads neither a partition it writes late nor a table it
+  registers late. Heartbeats are not assignments and carry no fence.
 - A new leader registers its own inputs. A batch query run as stages
   (`RemoteCluster::run_staged`) commits each stage's output to the shared
   spill directory with a digest, per leadership generation. The first time a
