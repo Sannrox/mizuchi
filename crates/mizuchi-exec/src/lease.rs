@@ -106,6 +106,8 @@ fn next_grant(current: Option<&Lease>, holder: &str, ttl: Duration, now_ms: u64)
 /// same version therefore cannot both succeed: a renewal and a takeover that
 /// race are decided by the link, and the loser re-reads the winner's lease.
 /// The highest version is the current lease.
+///
+/// `acquire` refuses a TTL above [`DirLeaseStore::MAX_TTL`].
 #[derive(Debug, Clone)]
 pub struct DirLeaseStore {
     dir: PathBuf,
@@ -118,6 +120,11 @@ struct Versioned {
 }
 
 impl DirLeaseStore {
+    /// Longest TTL this store grants: how long a damaged version file still
+    /// counts as live. A longer lease could be taken over, once its file is
+    /// damaged, before it expires (ADR 0017).
+    pub const MAX_TTL: Duration = TORN_GRACE;
+
     pub fn new(dir: impl Into<PathBuf>) -> Result<Self> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
@@ -273,6 +280,13 @@ impl LeaseStore for DirLeaseStore {
             return Err(Error::Plan(
                 "lease holder must be one non-empty line".into(),
             ));
+        }
+        if ttl > Self::MAX_TTL {
+            return Err(Error::Plan(format!(
+                "lease TTL of {} ms is above the limit of {} ms",
+                ttl.as_millis(),
+                Self::MAX_TTL.as_millis()
+            )));
         }
         let current = self.current()?;
         let Some(mut next) = next_grant(current.as_ref().map(|c| &c.lease), holder, ttl, now_ms)
@@ -752,6 +766,54 @@ mod tests {
         // above any it may have held.
         let later = now + TORN_GRACE.as_millis() as u64 + 1000;
         assert_eq!(store.acquire("a", TTL, later).unwrap().unwrap().token, 5);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// #421: a TTL above the grace let a damaged file free the lease while
+    /// its holder's grant was still running.
+    #[test]
+    fn a_damaged_file_never_frees_the_lease_before_the_ttl() {
+        let dir = std::env::temp_dir().join(format!(
+            "mizuchi-lease-ttl-{}-{}",
+            std::process::id(),
+            unique()
+        ));
+        let store = DirLeaseStore::new(&dir).unwrap();
+        let now = now_ms();
+        // Refused before anything is written.
+        let refused = store.acquire("a", DirLeaseStore::MAX_TTL + Duration::from_millis(1), now);
+        assert!(
+            matches!(&refused, Err(Error::Plan(message)) if message.contains("60000 ms")),
+            "{refused:?}"
+        );
+        assert!(store.current().unwrap().is_none());
+        // At the limit, a takeover still waits out the damaged grant.
+        store
+            .acquire("a", DirLeaseStore::MAX_TTL, now)
+            .unwrap()
+            .unwrap();
+        std::fs::write(store.path(1), "damaged").unwrap();
+        assert_eq!(store.acquire("b", TTL, now + 59_000).unwrap(), None);
+        let later = now_ms() + 61_000;
+        assert_eq!(store.acquire("b", TTL, later).unwrap().unwrap().token, 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// During a rolling deploy an older coordinator may still hold a lease
+    /// longer than this version grants.
+    #[test]
+    fn a_longer_lease_from_an_older_coordinator_is_honoured() {
+        let dir = std::env::temp_dir().join(format!(
+            "mizuchi-lease-old-ttl-{}-{}",
+            std::process::id(),
+            unique()
+        ));
+        let store = DirLeaseStore::new(&dir).unwrap();
+        let now = now_ms();
+        std::fs::write(store.path(1), format!("old\n1\n{}\n", now + 120_000)).unwrap();
+        assert_eq!(store.acquire("b", TTL, now + 119_000).unwrap(), None);
+        let taken = store.acquire("b", TTL, now + 120_000).unwrap().unwrap();
+        assert_eq!(taken.token, 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

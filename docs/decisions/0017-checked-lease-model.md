@@ -36,10 +36,9 @@ below.
 3. Cap the lease TTL at the grace of a damaged lease file, 60 s
    (violation 2). `DirLeaseStore` refuses a longer TTL.
 
-This record changes neither the code nor ADR 0016; both still need the
-fixes. #420 corrects the wording in ADR 0016 and the `Fence` comments and
-adds the isolation test. #421 adds the cap. Until #420 lands, ADR 0016
-promises more than the code does.
+#421 added the cap. #420 corrects the wording in ADR 0016 and the `Fence`
+comments and adds the isolation test. Until #420 lands, ADR 0016 promises
+more than the code does.
 
 ## What the model assumes
 
@@ -142,8 +141,8 @@ Bounds: 2 coordinators, 4 versions, 4 clock steps, TTL 3, grace 1,
 3. At time 2, B takes over with token 2, expiring at time 5. A's
    acknowledged lease still has two steps to run.
 
-In the code the grace is 60 s (`TORN_GRACE`) and `MIZUCHI_LEASE_TTL_MS` has
-no upper limit; the default of 10 s is safe. A throwaway test with a 120 s
+In the code the grace is 60 s (`TORN_GRACE`) and, before #421,
+`MIZUCHI_LEASE_TTL_MS` had no upper limit; the default of 10 s is safe. A throwaway test with a 120 s
 TTL confirmed it: B acquired token 2 after 61 s while A's lease had 59 s
 left. The model holds with the TTL equal to the grace (`lease`).
 
@@ -156,7 +155,7 @@ Practical impact:
 
 Decided: cap the TTL at the grace (#421). `DirLeaseStore` enforces it, so
 embedders are covered as well as the binary. A deployment that sets more
-than 60 s will fail at startup and must lower it.
+than 60 s fails at startup and must lower it.
 
 Rejected: extending the grace to the TTL, because a damaged file cannot say
 which TTL its writer used; and documenting the limit only, because nothing

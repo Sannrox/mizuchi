@@ -148,7 +148,8 @@ impl Drop for ReleaseOnExit {
 const MIN_LEASE_TTL: Duration = Duration::from_millis(30);
 
 /// Lease TTL from the raw `MIZUCHI_LEASE_TTL_MS` value: unset is 10 s; a value
-/// that is not a millisecond count of at least `MIN_LEASE_TTL` is an error.
+/// that is not a millisecond count from `MIN_LEASE_TTL` to
+/// `DirLeaseStore::MAX_TTL` (60 s) is an error.
 fn lease_ttl(raw: Option<&str>) -> Result<Duration, String> {
     let Some(raw) = raw else {
         return Ok(Duration::from_secs(10));
@@ -162,6 +163,12 @@ fn lease_ttl(raw: Option<&str>) -> Result<Duration, String> {
         return Err(format!(
             "MIZUCHI_LEASE_TTL_MS={raw:?}: must be at least {} ms",
             MIN_LEASE_TTL.as_millis()
+        ));
+    }
+    if ttl > DirLeaseStore::MAX_TTL {
+        return Err(format!(
+            "MIZUCHI_LEASE_TTL_MS={raw:?}: must be at most {} ms",
+            DirLeaseStore::MAX_TTL.as_millis()
         ));
     }
     Ok(ttl)
@@ -223,9 +230,9 @@ mod tests {
     #[test]
     fn lease_ttl_defaults_parses_and_refuses_bad_values() {
         assert_eq!(lease_ttl(None), Ok(Duration::from_secs(10)));
-        assert_eq!(lease_ttl(Some("600000")), Ok(Duration::from_secs(600)));
+        assert_eq!(lease_ttl(Some("60000")), Ok(DirLeaseStore::MAX_TTL));
         assert_eq!(lease_ttl(Some("30")), Ok(MIN_LEASE_TTL));
-        for bad in ["", "abc", "-5", "1.5", "0", "2", "29"] {
+        for bad in ["", "abc", "-5", "1.5", "0", "2", "29", "60001"] {
             let err = lease_ttl(Some(bad)).unwrap_err();
             assert!(err.starts_with("MIZUCHI_LEASE_TTL_MS="), "{bad}: {err}");
         }

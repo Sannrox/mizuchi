@@ -423,7 +423,7 @@ fn a_failed_coordinator_releases_its_lease() {
     let out = Command::new(env!("CARGO_BIN_EXE_mizuchi"))
         .args(["coordinator", "--workers", &workers, "--lease-dir", dir])
         .args(["--holder", "failing", "--sql", "SELECT nope FROM t"])
-        .env("MIZUCHI_LEASE_TTL_MS", "600000")
+        .env("MIZUCHI_LEASE_TTL_MS", "60000")
         .env("MIZUCHI_ALLOW_NETWORK", "1")
         .env_remove("MIZUCHI_WORKERS")
         .stdin(Stdio::null())
@@ -437,9 +437,9 @@ fn a_failed_coordinator_releases_its_lease() {
     let standby = Leadership::new(
         Box::new(DirLeaseStore::new(&lease).unwrap()),
         "standby",
-        Duration::from_secs(600),
+        DirLeaseStore::MAX_TTL,
     );
-    // Within the 600 s TTL: only a release lets the standby lead now.
+    // Within the 60 s TTL: only a release lets the standby lead now.
     let token = standby.try_lead().unwrap();
     assert!(token.is_some_and(|t| t > 1), "{token:?}");
 }
